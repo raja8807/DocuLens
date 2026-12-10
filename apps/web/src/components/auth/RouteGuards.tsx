@@ -20,7 +20,7 @@ export function WorkspaceGuard({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (status === "unauthenticated") {
-      router.replace("/login");
+      router.replace("/auth");
     }
   }, [status, router]);
 

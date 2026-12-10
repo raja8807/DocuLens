@@ -107,7 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearStoredSession();
       setUser(null);
       setStatus("unauthenticated");
-      router.replace("/login");
+      router.replace("/auth");
     }
   }, [router]);
 
