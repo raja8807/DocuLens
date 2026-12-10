@@ -1,16 +1,6 @@
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
 
-export function validateName(value: string): string | undefined {
-  if (!value.trim()) {
-    return "Name is required.";
-  }
-  if (value.trim().length < 2) {
-    return "Name must be at least 2 characters.";
-  }
-  return undefined;
-}
-
 export function validateEmail(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {

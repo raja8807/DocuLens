@@ -1,21 +1,23 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { MailCheck } from "lucide-react";
 import { FormAlert } from "@/components/Common/FormAlert";
 import { Button, Input, Separator } from "@/components/UI";
+import { ApiError } from "@/lib/apiClient";
+import { authService } from "@/services/authService";
 import { AuthHeader } from "../AuthHeader";
+import { useAuth } from "../AuthProvider";
 import { PasswordInput } from "../PasswordInput";
 import type { AuthMode } from "../types";
 import {
   validateConfirmPassword,
   validateEmail,
-  validateName,
   validatePassword,
 } from "../validation";
 
 interface SignUpErrors {
-  name?: string;
   email?: string;
   password?: string;
   confirmPassword?: string;
@@ -28,21 +30,22 @@ export interface SignUpFormProps {
 }
 
 export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
-  const [name, setName] = useState("");
+  const router = useRouter();
+  const { applySession } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [touched, setTouched] = useState<Partial<Record<SignUpField, boolean>>>({});
   const [errors, setErrors] = useState<SignUpErrors>({});
   const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [submittedMessage, setSubmittedMessage] = useState<string | null>(null);
 
   const validateField = (
     field: SignUpField,
-    values: { name: string; email: string; password: string; confirmPassword: string },
+    values: { email: string; password: string; confirmPassword: string },
   ) => {
     let error: string | undefined;
-    if (field === "name") error = validateName(values.name);
     if (field === "email") error = validateEmail(values.email);
     if (field === "password") {
       error = validatePassword(values.password, { requireMinLength: true });
@@ -54,17 +57,16 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
     return error;
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setErrorMessage(null);
     setTouched({
-      name: true,
       email: true,
       password: true,
       confirmPassword: true,
     });
 
     const nextErrors: SignUpErrors = {
-      name: validateName(name),
       email: validateEmail(email),
       password: validatePassword(password, { requireMinLength: true }),
       confirmPassword: validateConfirmPassword(password, confirmPassword),
@@ -76,18 +78,39 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
     }
 
     setSubmitting(true);
-    window.setTimeout(() => {
+    try {
+      const result = await authService.signup({
+        email: email.trim(),
+        password,
+      });
+
+      if (result.data.session) {
+        applySession(result.data.user, result.data.session);
+        router.replace("/");
+        return;
+      }
+
+      setSubmittedMessage(
+        result.message ??
+          `We sent a confirmation link to ${email.trim()}. Confirm your email before signing in.`,
+      );
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage("Unable to create account. Please try again.");
+      }
+    } finally {
       setSubmitting(false);
-      setSubmitted(true);
-    }, 600);
+    }
   };
 
-  if (submitted) {
+  if (submittedMessage) {
     return (
       <div>
         <AuthHeader
           title="Check your email"
-          description="Your workspace account details have been captured."
+          description="Confirm your email address to activate your workspace."
         />
 
         <div className="flex flex-col items-start gap-4">
@@ -95,10 +118,7 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
             <MailCheck className="h-5 w-5" aria-hidden="true" />
           </div>
 
-          <FormAlert
-            variant="success"
-            message={`Verification instructions would be sent to ${email.trim()} once authentication is connected.`}
-          />
+          <FormAlert variant="success" message={submittedMessage} />
 
           <Button
             variant="primary"
@@ -121,27 +141,9 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
       />
 
       <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-        <Input
-          label="Name"
-          type="text"
-          name="name"
-          autoComplete="name"
-          placeholder="Ada Lovelace"
-          value={name}
-          disabled={submitting}
-          error={touched.name ? errors.name : undefined}
-          onChange={(e) => {
-            const next = e.target.value;
-            setName(next);
-            if (touched.name) {
-              validateField("name", { name: next, email, password, confirmPassword });
-            }
-          }}
-          onBlur={() => {
-            setTouched((prev) => ({ ...prev, name: true }));
-            validateField("name", { name, email, password, confirmPassword });
-          }}
-        />
+        {errorMessage ? (
+          <FormAlert variant="error" message={errorMessage} />
+        ) : null}
 
         <Input
           label="Email"
@@ -156,12 +158,12 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
             const next = e.target.value;
             setEmail(next);
             if (touched.email) {
-              validateField("email", { name, email: next, password, confirmPassword });
+              validateField("email", { email: next, password, confirmPassword });
             }
           }}
           onBlur={() => {
             setTouched((prev) => ({ ...prev, email: true }));
-            validateField("email", { name, email, password, confirmPassword });
+            validateField("email", { email, password, confirmPassword });
           }}
         />
 
@@ -178,15 +180,15 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
             const next = e.target.value;
             setPassword(next);
             if (touched.password) {
-              validateField("password", { name, email, password: next, confirmPassword });
+              validateField("password", { email, password: next, confirmPassword });
             }
             if (touched.confirmPassword) {
-              validateField("confirmPassword", { name, email, password: next, confirmPassword });
+              validateField("confirmPassword", { email, password: next, confirmPassword });
             }
           }}
           onBlur={() => {
             setTouched((prev) => ({ ...prev, password: true }));
-            validateField("password", { name, email, password, confirmPassword });
+            validateField("password", { email, password, confirmPassword });
           }}
         />
 
@@ -202,12 +204,12 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
             const next = e.target.value;
             setConfirmPassword(next);
             if (touched.confirmPassword) {
-              validateField("confirmPassword", { name, email, password, confirmPassword: next });
+              validateField("confirmPassword", { email, password, confirmPassword: next });
             }
           }}
           onBlur={() => {
             setTouched((prev) => ({ ...prev, confirmPassword: true }));
-            validateField("confirmPassword", { name, email, password, confirmPassword });
+            validateField("confirmPassword", { email, password, confirmPassword });
           }}
         />
 
@@ -228,8 +230,9 @@ export function SignUpForm({ onSwitchMode }: SignUpFormProps) {
         Already have an account?{" "}
         <button
           type="button"
+          disabled={submitting}
           onClick={() => onSwitchMode("login")}
-          className="cursor-pointer font-medium text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink"
+          className="cursor-pointer font-medium text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink disabled:opacity-50"
         >
           Sign in
         </button>

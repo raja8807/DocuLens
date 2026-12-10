@@ -1,8 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronsUpDown, FileText, Settings } from "lucide-react";
+import { ChevronsUpDown, FileText, LogOut, Settings } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { useAuth } from "@/components/auth/AuthProvider";
 import { Avatar, Dropdown, DropdownItem, Separator, Tooltip } from "@/components/UI";
 
 export interface UserProfileFooterProps {
@@ -15,10 +17,24 @@ export function UserProfileFooter({
   onNavigate,
 }: UserProfileFooterProps) {
   const router = useRouter();
+  const { user, logout } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
+
+  const displayEmail = user?.email ?? "Workspace User";
 
   const handleNavigate = (path: string) => {
     onNavigate?.();
     router.push(path);
+  };
+
+  const handleLogout = async () => {
+    setSigningOut(true);
+    onNavigate?.();
+    try {
+      await logout();
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   return (
@@ -42,12 +58,12 @@ export function UserProfileFooter({
                 collapsed && "justify-center",
               )}
             >
-              <Avatar name="Workspace User" size="sm" />
+              <Avatar name={displayEmail} size="sm" />
               {!collapsed ? (
                 <>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-xs font-medium text-ink">
-                      Workspace User
+                      {displayEmail}
                     </span>
                     <span className="type-meta block truncate">
                       Private workspace
@@ -64,7 +80,7 @@ export function UserProfileFooter({
 
           if (collapsed) {
             return (
-              <Tooltip content="Workspace User" position="right">
+              <Tooltip content={displayEmail} position="right">
                 {button}
               </Tooltip>
             );
@@ -84,6 +100,15 @@ export function UserProfileFooter({
           onClick={() => handleNavigate("/settings")}
         >
           Workspace Settings
+        </DropdownItem>
+        <Separator className="my-1" />
+        <DropdownItem
+          variant="danger"
+          disabled={signingOut}
+          icon={<LogOut className="h-3.5 w-3.5" />}
+          onClick={() => void handleLogout()}
+        >
+          {signingOut ? "Signing out..." : "Sign out"}
         </DropdownItem>
       </Dropdown>
     </div>

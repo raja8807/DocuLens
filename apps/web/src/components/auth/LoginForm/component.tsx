@@ -1,9 +1,13 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { FormAlert } from "@/components/Common/FormAlert";
 import { Button, Input, Separator } from "@/components/UI";
+import { ApiError } from "@/lib/apiClient";
+import { authService } from "@/services/authService";
 import { AuthHeader } from "../AuthHeader";
+import { useAuth } from "../AuthProvider";
 import { PasswordInput } from "../PasswordInput";
 import type { AuthMode } from "../types";
 import { validateEmail, validatePassword } from "../validation";
@@ -15,17 +19,18 @@ interface LoginErrors {
 
 export interface LoginFormProps {
   onSwitchMode: (mode: AuthMode) => void;
+  infoMessage?: string;
 }
 
-export function LoginForm({ onSwitchMode }: LoginFormProps) {
+export function LoginForm({ onSwitchMode, infoMessage }: LoginFormProps) {
+  const router = useRouter();
+  const { applySession } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [touched, setTouched] = useState<{ email?: boolean; password?: boolean }>({});
   const [errors, setErrors] = useState<LoginErrors>({});
   const [submitting, setSubmitting] = useState(false);
-  const [status, setStatus] = useState<{ variant: "error" | "success"; message: string } | null>(
-    null,
-  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const validateField = (field: "email" | "password", value: string) => {
     const error =
@@ -34,9 +39,9 @@ export function LoginForm({ onSwitchMode }: LoginFormProps) {
     return error;
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setStatus(null);
+    setErrorMessage(null);
     setTouched({ email: true, password: true });
 
     const emailError = validateEmail(email);
@@ -48,13 +53,28 @@ export function LoginForm({ onSwitchMode }: LoginFormProps) {
     }
 
     setSubmitting(true);
-    window.setTimeout(() => {
-      setSubmitting(false);
-      setStatus({
-        variant: "success",
-        message: "Credentials validated. Workspace sign-in will connect in a later block.",
+    try {
+      const result = await authService.login({
+        email: email.trim(),
+        password,
       });
-    }, 600);
+
+      if (result.data.session) {
+        applySession(result.data.user, result.data.session);
+        router.replace("/");
+        return;
+      }
+
+      setErrorMessage("Sign-in succeeded, but no active session was returned.");
+    } catch (error) {
+      if (error instanceof ApiError) {
+        setErrorMessage(error.message);
+      } else {
+        setErrorMessage("Unable to sign in. Please try again.");
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -65,8 +85,10 @@ export function LoginForm({ onSwitchMode }: LoginFormProps) {
       />
 
       <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-        {status ? (
-          <FormAlert variant={status.variant} message={status.message} />
+        {errorMessage ? (
+          <FormAlert variant="error" message={errorMessage} />
+        ) : infoMessage ? (
+          <FormAlert variant="success" message={infoMessage} />
         ) : null}
 
         <Input
@@ -112,8 +134,9 @@ export function LoginForm({ onSwitchMode }: LoginFormProps) {
           <div className="flex justify-end">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => onSwitchMode("forgot-password")}
-              className="type-helper cursor-pointer underline decoration-border-strong underline-offset-4 hover:text-ink"
+              className="type-helper cursor-pointer underline decoration-border-strong underline-offset-4 hover:text-ink disabled:opacity-50"
             >
               Forgot password?
             </button>
@@ -137,8 +160,9 @@ export function LoginForm({ onSwitchMode }: LoginFormProps) {
         New to DocuLens?{" "}
         <button
           type="button"
+          disabled={submitting}
           onClick={() => onSwitchMode("signup")}
-          className="cursor-pointer font-medium text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink"
+          className="cursor-pointer font-medium text-ink underline decoration-border-strong underline-offset-4 hover:decoration-ink disabled:opacity-50"
         >
           Create an account
         </button>

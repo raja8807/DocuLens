@@ -1,6 +1,11 @@
 import type { ReactNode } from "react";
 import { AuthShell } from "@/components/auth/AuthShell";
+import { GuestGuard } from "@/components/auth/RouteGuards";
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
-  return <AuthShell>{children}</AuthShell>;
+  return (
+    <GuestGuard>
+      <AuthShell>{children}</AuthShell>
+    </GuestGuard>
+  );
 }
