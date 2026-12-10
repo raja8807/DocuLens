@@ -37,6 +37,10 @@ src/
 
 Keep feature-specific logic inside its module unless it is genuinely reused by multiple modules. Do not create duplicate implementations of the same service or utility.
 
+Separate Express app wiring (`src/app.ts`) from server startup (`src/server.ts`) as routes and tests are added so the app can be tested without binding a port.
+
+Keep backend-only types (database rows, provider adapters, internal service DTOs) in `apps/api/src/types/` or local modules. Move types, Zod schemas, or constants to `packages/shared` only when they are genuinely shared with `apps/web` and `packages/shared` is activated as an npm workspace.
+
 ## API Design and Validation
 
 - Use REST endpoints with consistent naming and predictable request/response shapes.

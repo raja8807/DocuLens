@@ -20,9 +20,15 @@ Use the agreed npm-workspaces monorepo structure:
 
 - `apps/web`: Next.js App Router frontend, React, TypeScript, and Tailwind CSS.
 - `apps/api`: Node.js, Express, and TypeScript backend.
-- `packages/shared`: shared types, schemas, and constants only when genuine reuse is needed.
+- `packages/shared`: shared types, Zod schemas, and domain constants only when genuinely reused by both `apps/web` and `apps/api`. Keep `packages/shared` out of root `package.json` `workspaces` until it has a valid `package.json` and shared code.
 - `supabase`: database migrations and Supabase-related project configuration.
 - `docs`: architecture notes, decisions, and project documentation.
+
+### Code Placement: `packages/shared` vs Individual Apps
+
+- **Put in `packages/shared`** only when both `apps/web` and `apps/api` consume it: API request/response contracts, shared Zod schemas, and domain enums/constants (such as document/processing statuses, citation shapes, and error codes).
+- **Keep in `apps/web`** for frontend-only concerns: UI component props, view models, client state types, and browser helpers.
+- **Keep in `apps/api`** for backend-only concerns: database row/query types, Supabase/Gemini SDK wrappers, PDF/chunking/retrieval internals, and server configuration.
 
 The frontend communicates with the Express API over HTTP. Keep application business logic, document processing, retrieval, and AI orchestration in the backend. Do not move backend responsibilities into Next.js route handlers or Server Actions.
 
@@ -53,8 +59,12 @@ Use TypeScript throughout the project, as required by the assignment.
     component.tsx
   ```
 - Keep a function inside the component or local module when it is only used there. Do not pass a function down from a parent solely to make it accessible. Pass callbacks when they represent a real parent-child interaction.
-- Put reusable UI primitives such as buttons, inputs, tables, and dialogs in the designated UI component area.
-- Put genuinely reused application components in the designated Common or Shared area.
+- Use the standardized frontend component directories consistently:
+  - `src/components/UI/`: reusable UI primitives (buttons, inputs, dialogs, tables, dropdowns, tooltips).
+  - `src/components/Common/`: application-wide reusable UI components (e.g., shell chrome, empty/error states).
+  - `src/components/Shared/`: cross-feature domain-shared components (e.g., status badges, citation pills).
+  - `src/components/screens/`: page-level screen components.
+  - Feature-specific folders under `src/components/` (`layout/`, `chat/`, `documents/`, `sources/`, etc.) for components scoped to a single feature.
 - Do not define the same component more than once. Extend and reuse the existing component instead.
 - Every route page must render a Screen Component from `src/components/screens/`. Do not put the page's full UI directly in `src/app/**/page.tsx`; keep route files thin and have them import and render the corresponding screen.
 

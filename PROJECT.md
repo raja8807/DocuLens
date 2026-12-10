@@ -203,48 +203,58 @@ doculens/
 ├── apps/
 │   ├── web/                         # Next.js frontend
 │   │   └── src/
-│   │       ├── app/
+│   │       ├── app/                 # Thin App Router routes, layouts, boundaries
 │   │       │   ├── (auth)/
 │   │       │   └── (workspace)/
 │   │       ├── components/
-│   │       │   ├── layout/
-│   │       │   ├── chat/
-│   │       │   ├── documents/
-│   │       │   ├── sources/
-│   │       │   └── ui/
+│   │       │   ├── UI/              # Reusable UI primitives (buttons, inputs, dialogs, tables)
+│   │       │   ├── Common/          # App-wide reusable UI components
+│   │       │   ├── Shared/          # Cross-feature domain-shared components
+│   │       │   ├── screens/         # Page-level screen components for src/app/**/page.tsx
+│   │       │   ├── layout/          # App shell and navigation
+│   │       │   ├── chat/            # Chat workspace components
+│   │       │   ├── documents/       # Document library and upload components
+│   │       │   └── sources/         # Contextual citations panel components
 │   │       ├── hooks/
 │   │       ├── lib/
 │   │       ├── services/
 │   │       ├── styles/
 │   │       └── types/
+│   │   └── .env.example             # Public NEXT_PUBLIC_* frontend env variables
 │   │
 │   └── api/                         # Express backend
-│       └── src/
-│           ├── config/
-│           ├── middleware/
-│           ├── modules/
-│           │   ├── auth/
-│           │   ├── documents/
-│           │   ├── processing/
-│           │   └── chat/
-│           ├── services/
-│           │   ├── ai/
-│           │   ├── embeddings/
-│           │   ├── pdf/
-│           │   └── retrieval/
-│           ├── utils/
-│           ├── types/
-│           └── server.ts
+│       ├── src/
+│       │   ├── config/
+│       │   ├── middleware/
+│       │   ├── modules/
+│       │   │   ├── auth/
+│       │   │   ├── documents/
+│       │   │   ├── processing/
+│       │   │   └── chat/
+│       │   ├── services/
+│       │   │   ├── ai/
+│       │   │   ├── embeddings/
+│       │   │   ├── pdf/
+│       │   │   └── retrieval/
+│       │   ├── utils/
+│       │   ├── types/
+│       │   ├── app.ts               # Express app wiring (separated from listen for testing)
+│       │   └── server.ts            # Server startup entry point
+│       └── .env.example             # Server-side backend env variables and secrets
 │
 ├── packages/
-│   └── shared/
+│   └── shared/                      # Added to npm workspaces only when populated with shared code
 ├── supabase/
 │   └── migrations/
 ├── docs/
-├── .env.example
 ├── package.json
 └── README.md
 ```
+
+### Structure Conventions
+
+-   **Frontend components:** Keep components at or below **250 lines**; split larger components using the `ComponentName/components/SubComponent.tsx` + `ComponentName/component.tsx` folder convention.
+-   **`packages/shared` boundary:** Only place types, Zod schemas, and constants in `packages/shared` when they are genuinely shared between `apps/web` and `apps/api` (such as API contracts and domain status enums). Keep `packages/shared` out of `package.json` `workspaces` until it has a valid `package.json` and shared code.
 
 ## 7. Engineering and Security Principles
 
