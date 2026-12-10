@@ -55,10 +55,11 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
   ```
 - Keep a function inside a component or its local module when it is only used there. Do not pass it down from a parent merely to make it accessible.
 - Pass callbacks through props when they represent a real parent-child interaction.
-- Put reusable primitives (buttons, inputs, dialogs, tables, dropdowns, tooltips, and similar UI elements) in `src/components/UI/`.
-- Put application-wide reusable components in `src/components/Common/` or `src/components/Shared/`, following the existing project convention.
+- Put reusable UI primitives (buttons, inputs, dialogs, tables, dropdowns, tooltips, and similar UI elements) in `src/components/UI/`.
+- Put application-wide reusable UI components (e.g., shell chrome, generic empty/error states) in `src/components/Common/`.
+- Put cross-feature domain-shared components (e.g., document status indicators, citation chips) in `src/components/Shared/`.
 - Put page-level screen components in `src/components/screens/`.
-- Put feature-specific components close to their feature when they are not genuinely shared.
+- Put feature-specific components in their feature folder under `src/components/` (`layout/`, `chat/`, `documents/`, `sources/`, etc.) when they are not genuinely shared.
 - Before creating a component, search for an existing component that can be reused or extended. Never define a duplicate component just to make a screen easier to build.
 
 ## UI and Visual Direction
