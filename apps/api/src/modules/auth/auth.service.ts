@@ -1,4 +1,9 @@
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import type { Session, User } from "@supabase/supabase-js";
+import { env } from "../../config/env";
+import {
+  getSupabaseAdminClient,
+  getSupabaseAuthClient,
+} from "../../config/supabase";
 import type { AuthenticatedUser } from "../../types/auth";
 import { AppError } from "../../utils/errors";
 import type {
@@ -8,179 +13,288 @@ import type {
   SignupInput,
 } from "./auth.schema";
 
-interface StoredUser extends AuthenticatedUser {
-  passwordHash: string;
-}
-
 export interface AuthSession {
   accessToken: string;
+  refreshToken: string;
   tokenType: "Bearer";
   expiresIn: number;
 }
 
 export interface AuthResult {
   user: AuthenticatedUser;
-  session: AuthSession;
+  session: AuthSession | null;
+  emailConfirmationRequired?: boolean;
 }
 
-const SESSION_TTL_SECONDS = 3600;
-
-const usersByEmail = new Map<string, StoredUser>();
-const usersById = new Map<string, StoredUser>();
-const sessions = new Map<string, string>();
-const resetTokens = new Map<string, string>();
-
-function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString("hex");
-  const derived = scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+export interface SupabaseAuthErrorLike {
+  message: string;
+  status?: number;
+  code?: string;
 }
 
-function verifyPassword(password: string, storedHash: string): boolean {
-  const [salt, keyHex] = storedHash.split(":");
-  if (!salt || !keyHex) return false;
-  const expected = Buffer.from(keyHex, "hex");
-  const actual = scryptSync(password, salt, 64);
-  if (expected.length !== actual.length) return false;
-  return timingSafeEqual(expected, actual);
+export interface SupabaseClientsProvider {
+  getAuthClient: () => {
+    auth: {
+      signUp: (credentials: { email: string; password: string }) => Promise<{
+        data: { user: User | null; session: Session | null };
+        error: SupabaseAuthErrorLike | null;
+      }>;
+      signInWithPassword: (credentials: {
+        email: string;
+        password: string;
+      }) => Promise<{
+        data: { user: User | null; session: Session | null };
+        error: SupabaseAuthErrorLike | null;
+      }>;
+      resetPasswordForEmail: (
+        email: string,
+        options?: { redirectTo?: string },
+      ) => Promise<{
+        data: unknown;
+        error: SupabaseAuthErrorLike | null;
+      }>;
+    };
+  };
+  getAdminClient: () => {
+    auth: {
+      getUser: (jwt?: string) => Promise<{
+        data: { user: User | null };
+        error: SupabaseAuthErrorLike | null;
+      }>;
+      admin: {
+        signOut: (
+          jwt: string,
+          scope?: "global" | "local" | "others",
+        ) => Promise<{
+          data: unknown;
+          error: SupabaseAuthErrorLike | null;
+        }>;
+        updateUserById: (
+          uid: string,
+          attributes: { password?: string },
+        ) => Promise<{
+          data: { user: User | null };
+          error: SupabaseAuthErrorLike | null;
+        }>;
+      };
+    };
+  };
 }
 
-function toPublicUser(user: StoredUser): AuthenticatedUser {
+function toPublicUser(user: User): AuthenticatedUser {
   return {
     id: user.id,
-    name: user.name,
-    email: user.email,
+    email: user.email ?? "",
   };
 }
 
-function issueSession(userId: string): AuthSession {
-  const accessToken = randomBytes(32).toString("hex");
-  sessions.set(accessToken, userId);
+function toAuthSession(session: Session): AuthSession {
   return {
-    accessToken,
+    accessToken: session.access_token,
+    refreshToken: session.refresh_token,
     tokenType: "Bearer",
-    expiresIn: SESSION_TTL_SECONDS,
+    expiresIn: session.expires_in,
   };
 }
 
-export const authService = {
-  signup(input: SignupInput): AuthResult {
-    if (usersByEmail.has(input.email)) {
-      throw new AppError(
-        409,
-        "EMAIL_EXISTS",
-        "An account with this email already exists.",
-      );
-    }
+function mapSupabaseAuthError(
+  error: SupabaseAuthErrorLike,
+  fallbackStatus = 400,
+): AppError {
+  const code = error.code ?? "";
+  const message = error.message.toLowerCase();
 
-    const user: StoredUser = {
-      id: randomUUID(),
-      name: input.name,
-      email: input.email,
-      passwordHash: hashPassword(input.password),
-    };
+  if (code === "user_already_exists" || message.includes("already registered")) {
+    return new AppError(
+      409,
+      "EMAIL_EXISTS",
+      "An account with this email already exists.",
+    );
+  }
 
-    usersByEmail.set(user.email, user);
-    usersById.set(user.id, user);
+  if (
+    code === "invalid_credentials" ||
+    message.includes("invalid login credentials")
+  ) {
+    return new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+  }
 
-    return {
-      user: toPublicUser(user),
-      session: issueSession(user.id),
-    };
-  },
+  if (code === "email_not_confirmed" || message.includes("email not confirmed")) {
+    return new AppError(
+      403,
+      "EMAIL_NOT_CONFIRMED",
+      "Please confirm your email address before signing in.",
+    );
+  }
 
-  login(input: LoginInput): AuthResult {
-    const user = usersByEmail.get(input.email);
-    if (!user || !verifyPassword(input.password, user.passwordHash)) {
-      throw new AppError(
-        401,
-        "INVALID_CREDENTIALS",
-        "Invalid email or password.",
-      );
-    }
+  if (code === "weak_password") {
+    return new AppError(
+      400,
+      "WEAK_PASSWORD",
+      "Password does not meet security requirements.",
+    );
+  }
 
-    return {
-      user: toPublicUser(user),
-      session: issueSession(user.id),
-    };
-  },
+  if (error.status === 429 || code === "over_request_rate_limit") {
+    return new AppError(
+      429,
+      "RATE_LIMITED",
+      "Too many authentication requests. Please try again shortly.",
+    );
+  }
 
-  forgotPassword(input: ForgotPasswordInput): { resetToken?: string } {
-    const user = usersByEmail.get(input.email);
-    if (!user) {
-      return {};
-    }
+  if (
+    error.status === 401 ||
+    code === "bad_jwt" ||
+    code === "session_not_found" ||
+    message.includes("expired") ||
+    message.includes("invalid token")
+  ) {
+    return new AppError(401, "UNAUTHORIZED", "Invalid or expired access token.");
+  }
 
-    const token = randomBytes(24).toString("hex");
-    resetTokens.set(token, user.id);
-    return { resetToken: token };
-  },
+  return new AppError(
+    fallbackStatus,
+    "AUTH_ERROR",
+    "Authentication request could not be completed.",
+  );
+}
 
-  resetPassword(input: ResetPasswordInput & { bearerToken?: string }): void {
-    let userId: string | undefined;
+export function createAuthService(clients: SupabaseClientsProvider) {
+  return {
+    async signup(input: SignupInput): Promise<AuthResult> {
+      const authClient = clients.getAuthClient();
+      const { data, error } = await authClient.auth.signUp({
+        email: input.email,
+        password: input.password,
+      });
 
-    if (input.token) {
-      userId = resetTokens.get(input.token);
-      if (!userId) {
+      if (error) {
+        throw mapSupabaseAuthError(error, 400);
+      }
+
+      if (!data.user) {
         throw new AppError(
-          400,
-          "INVALID_RESET_TOKEN",
-          "Password reset token is invalid or expired.",
+          500,
+          "AUTH_ERROR",
+          "Account could not be created.",
         );
       }
-      resetTokens.delete(input.token);
-    } else if (input.bearerToken) {
-      userId = sessions.get(input.bearerToken);
-      if (!userId) {
+
+      return {
+        user: toPublicUser(data.user),
+        session: data.session ? toAuthSession(data.session) : null,
+        ...(data.session ? {} : { emailConfirmationRequired: true }),
+      };
+    },
+
+    async login(input: LoginInput): Promise<AuthResult> {
+      const authClient = clients.getAuthClient();
+      const { data, error } = await authClient.auth.signInWithPassword({
+        email: input.email,
+        password: input.password,
+      });
+
+      if (error) {
+        throw mapSupabaseAuthError(error, 401);
+      }
+
+      if (!data.user || !data.session) {
+        throw new AppError(
+          401,
+          "INVALID_CREDENTIALS",
+          "Invalid email or password.",
+        );
+      }
+
+      return {
+        user: toPublicUser(data.user),
+        session: toAuthSession(data.session),
+      };
+    },
+
+    async forgotPassword(input: ForgotPasswordInput): Promise<void> {
+      const authClient = clients.getAuthClient();
+      const redirectTo = `${env.frontendUrl.replace(/\/$/, "")}/auth?mode=reset-password`;
+      const { error } = await authClient.auth.resetPasswordForEmail(
+        input.email,
+        { redirectTo },
+      );
+
+      if (error) {
+        const mapped = mapSupabaseAuthError(error, 400);
+        if (mapped.statusCode === 429) {
+          throw mapped;
+        }
+      }
+    },
+
+    async resetPassword(
+      input: ResetPasswordInput & { bearerToken?: string },
+    ): Promise<void> {
+      const token = input.bearerToken ?? input.token;
+      if (!token) {
+        throw new AppError(
+          400,
+          "RESET_TOKEN_REQUIRED",
+          "A valid reset token or authenticated session is required.",
+        );
+      }
+
+      const adminClient = clients.getAdminClient();
+      const { data: userData, error: userError } =
+        await adminClient.auth.getUser(token);
+
+      if (userError || !userData.user) {
         throw new AppError(
           401,
           "UNAUTHORIZED",
-          "Authentication required to reset password.",
+          "Invalid or expired password reset token.",
         );
       }
-    } else {
-      throw new AppError(
-        400,
-        "RESET_TOKEN_REQUIRED",
-        "A valid reset token or authenticated session is required.",
+
+      const { error: updateError } = await adminClient.auth.admin.updateUserById(
+        userData.user.id,
+        { password: input.password },
       );
-    }
 
-    const user = usersById.get(userId);
-    if (!user) {
-      throw new AppError(
-        400,
-        "INVALID_RESET_TOKEN",
-        "Password reset token is invalid or expired.",
+      if (updateError) {
+        throw mapSupabaseAuthError(updateError, 400);
+      }
+    },
+
+    async logout(accessToken: string): Promise<void> {
+      const adminClient = clients.getAdminClient();
+      const { error } = await adminClient.auth.admin.signOut(
+        accessToken,
+        "global",
       );
-    }
 
-    user.passwordHash = hashPassword(input.password);
-  },
+      if (error) {
+        throw mapSupabaseAuthError(error, 401);
+      }
+    },
 
-  logout(accessToken: string): void {
-    sessions.delete(accessToken);
-  },
+    async verifyAccessToken(accessToken: string): Promise<AuthenticatedUser> {
+      const adminClient = clients.getAdminClient();
+      const { data, error } = await adminClient.auth.getUser(accessToken);
 
-  verifyAccessToken(accessToken: string): AuthenticatedUser {
-    const userId = sessions.get(accessToken);
-    if (!userId) {
-      throw new AppError(401, "UNAUTHORIZED", "Invalid or expired access token.");
-    }
+      if (error || !data.user) {
+        throw new AppError(
+          401,
+          "UNAUTHORIZED",
+          "Invalid or expired access token.",
+        );
+      }
 
-    const user = usersById.get(userId);
-    if (!user) {
-      sessions.delete(accessToken);
-      throw new AppError(401, "UNAUTHORIZED", "Invalid or expired access token.");
-    }
-
-    return toPublicUser(user);
-  },
-};
-
-export function resetMockAuthStore(): void {
-  usersByEmail.clear();
-  usersById.clear();
-  sessions.clear();
-  resetTokens.clear();
+      return toPublicUser(data.user);
+    },
+  };
 }
+
+export type AuthService = ReturnType<typeof createAuthService>;
+
+export const authService = createAuthService({
+  getAuthClient: getSupabaseAuthClient,
+  getAdminClient: getSupabaseAdminClient,
+});

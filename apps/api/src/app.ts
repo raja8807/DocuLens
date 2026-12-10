@@ -4,10 +4,15 @@ import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
 import { notFoundHandler } from "./middleware/notFoundHandler";
-import { authRouter } from "./modules/auth/auth.routes";
+import { createAuthRouter } from "./modules/auth/auth.routes";
+import { authService, type AuthService } from "./modules/auth/auth.service";
 import { sendSuccess } from "./utils/response";
 
-export function createApp() {
+export interface CreateAppOptions {
+  authService?: AuthService;
+}
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = express();
 
   app.use(helmet());
@@ -26,7 +31,7 @@ export function createApp() {
     });
   });
 
-  app.use("/api/auth", authRouter);
+  app.use("/api/auth", createAuthRouter(options.authService ?? authService));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
