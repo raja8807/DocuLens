@@ -64,6 +64,11 @@ function createMockSupabaseDocumentsRepository() {
       const now = new Date().toISOString();
       const created: DocumentRow = {
         ...row,
+        page_count: null,
+        requires_ocr: false,
+        ocr_required_pages: 0,
+        processing_error: null,
+        processed_at: null,
         uploaded_at: now,
         updated_at: now,
       };

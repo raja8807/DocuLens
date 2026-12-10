@@ -20,6 +20,11 @@ export interface DocumentRow {
   storage_path: string;
   status: DocumentProcessingStatus;
   version: number;
+  page_count: number | null;
+  requires_ocr: boolean;
+  ocr_required_pages: number;
+  processing_error: string | null;
+  processed_at: string | null;
   uploaded_at: string;
   updated_at: string;
 }

@@ -19,6 +19,11 @@ export interface PublicDocument {
   sizeBytes: number;
   status: DocumentProcessingStatus;
   version: number;
+  pageCount: number | null;
+  requiresOcr: boolean;
+  ocrRequiredPages: number;
+  processingError: string | null;
+  processedAt: string | null;
   uploadedAt: string;
   updatedAt: string;
 }
@@ -85,7 +90,7 @@ function validatePdfFile(file: UploadedFileInput, maxSizeBytes: number): void {
   }
 }
 
-function toPublicDocument(row: DocumentRow): PublicDocument {
+export function toPublicDocument(row: DocumentRow): PublicDocument {
   return {
     id: row.id,
     name: row.name,
@@ -93,6 +98,11 @@ function toPublicDocument(row: DocumentRow): PublicDocument {
     sizeBytes: Number(row.size_bytes),
     status: row.status,
     version: row.version,
+    pageCount: row.page_count ?? null,
+    requiresOcr: Boolean(row.requires_ocr),
+    ocrRequiredPages: Number(row.ocr_required_pages ?? 0),
+    processingError: row.processing_error ?? null,
+    processedAt: row.processed_at ?? null,
     uploadedAt: row.uploaded_at,
     updatedAt: row.updated_at,
   };

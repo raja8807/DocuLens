@@ -11,11 +11,17 @@ import {
   documentsService,
   type DocumentsService,
 } from "./modules/documents/documents.service";
+import { createProcessingRouter } from "./modules/processing/processing.routes";
+import {
+  processingService,
+  type ProcessingService,
+} from "./modules/processing/processing.service";
 import { sendSuccess } from "./utils/response";
 
 export interface CreateAppOptions {
   authService?: AuthService;
   documentsService?: DocumentsService;
+  processingService?: ProcessingService;
   maxUploadFileSizeBytes?: number;
 }
 
@@ -23,6 +29,8 @@ export function createApp(options: CreateAppOptions = {}) {
   const app = express();
   const activeAuthService = options.authService ?? authService;
   const activeDocumentsService = options.documentsService ?? documentsService;
+  const activeProcessingService =
+    options.processingService ?? processingService;
 
   app.use(helmet());
 
@@ -41,6 +49,13 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   app.use("/api/auth", createAuthRouter(activeAuthService));
+  app.use(
+    "/api/documents",
+    createProcessingRouter({
+      authService: activeAuthService,
+      processingService: activeProcessingService,
+    }),
+  );
   app.use(
     "/api/documents",
     createDocumentsRouter({
