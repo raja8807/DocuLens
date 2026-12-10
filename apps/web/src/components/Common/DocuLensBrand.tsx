@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import { cn } from "@/lib/cn";
 
@@ -20,49 +21,15 @@ export function DocuLensBrand({
         className,
       )}
     >
-      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-border-subtle bg-surface shadow-[var(--shadow-subtle)]">
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          fill="none"
-          aria-hidden="true"
-          className="text-ink"
-        >
-          {/* Chat bubble + document lines + magnifying lens + subtle AI sparkles */}
-          <path
-            d="M4 5.5C4 4.67 4.67 4 5.5 4H14.5C15.33 4 16 4.67 16 5.5V12.5C16 13.33 15.33 14 14.5 14H9L5.5 17V14H5.5C4.67 14 4 13.33 4 12.5V5.5Z"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M7 7.5H12.5M7 10H10.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-          <circle
-            cx="15.5"
-            cy="15.5"
-            r="3.2"
-            fill="#FFFDF8"
-            stroke="currentColor"
-            strokeWidth="1.6"
-          />
-          <path
-            d="M17.9 17.9L20.5 20.5"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-          />
-          <path
-            d="M19.5 4.5V6.5M18.5 5.5H20.5"
-            stroke="currentColor"
-            strokeWidth="1.4"
-            strokeLinecap="round"
-          />
-        </svg>
+      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-border-subtle bg-surface p-1 shadow-[var(--shadow-subtle)]">
+        <Image
+          src="/doculens-logo.png"
+          alt="DocuLens logo"
+          width={22}
+          height={22}
+          className="h-full w-full object-contain"
+          priority
+        />
       </span>
       {!compact ? (
         <span className="flex flex-col leading-none">
