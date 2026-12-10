@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import multer from "multer";
 import { ZodError } from "zod";
 import { AppError } from "../utils/errors";
 import { sendError } from "../utils/response";
@@ -31,6 +32,21 @@ export function errorHandler(
       "Request validation failed.",
       formatZodIssues(err),
     );
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    if (err.code === "LIMIT_FILE_SIZE") {
+      sendError(
+        res,
+        413,
+        "FILE_TOO_LARGE",
+        "Uploaded file exceeds the maximum allowed size.",
+      );
+      return;
+    }
+
+    sendError(res, 400, "UPLOAD_ERROR", "Invalid file upload request.");
     return;
   }
 

@@ -6,14 +6,23 @@ import { errorHandler } from "./middleware/errorHandler";
 import { notFoundHandler } from "./middleware/notFoundHandler";
 import { createAuthRouter } from "./modules/auth/auth.routes";
 import { authService, type AuthService } from "./modules/auth/auth.service";
+import { createDocumentsRouter } from "./modules/documents/documents.routes";
+import {
+  documentsService,
+  type DocumentsService,
+} from "./modules/documents/documents.service";
 import { sendSuccess } from "./utils/response";
 
 export interface CreateAppOptions {
   authService?: AuthService;
+  documentsService?: DocumentsService;
+  maxUploadFileSizeBytes?: number;
 }
 
 export function createApp(options: CreateAppOptions = {}) {
   const app = express();
+  const activeAuthService = options.authService ?? authService;
+  const activeDocumentsService = options.documentsService ?? documentsService;
 
   app.use(helmet());
 
@@ -31,7 +40,15 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  app.use("/api/auth", createAuthRouter(options.authService ?? authService));
+  app.use("/api/auth", createAuthRouter(activeAuthService));
+  app.use(
+    "/api/documents",
+    createDocumentsRouter({
+      authService: activeAuthService,
+      documentsService: activeDocumentsService,
+      maxFileSizeBytes: options.maxUploadFileSizeBytes,
+    }),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);
