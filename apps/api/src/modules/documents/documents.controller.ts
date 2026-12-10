@@ -42,10 +42,10 @@ export function createDocumentsController(
   service: DocumentsService = documentsService,
 ) {
   return {
-    upload(req: Request, res: Response): void {
+    async upload(req: Request, res: Response): Promise<void> {
       const userId = getAuthenticatedUserId(req);
       const files = collectUploadedFiles(req);
-      const documents = service.upload(userId, files);
+      const documents = await service.upload(userId, files);
 
       sendSuccess(res, 201, {
         message: `${documents.length} document${documents.length === 1 ? "" : "s"} uploaded successfully.`,
@@ -53,29 +53,42 @@ export function createDocumentsController(
       });
     },
 
-    list(req: Request, res: Response): void {
+    async list(req: Request, res: Response): Promise<void> {
       const userId = getAuthenticatedUserId(req);
       const query = res.locals.validatedQuery as ListDocumentsQuery;
-      const documents = service.list(userId, query);
+      const documents = await service.list(userId, query);
 
       sendSuccess(res, 200, {
         data: { documents },
       });
     },
 
-    getById(req: Request, res: Response): void {
+    async getById(req: Request, res: Response): Promise<void> {
       const userId = getAuthenticatedUserId(req);
-      const document = service.getById(userId, getDocumentIdParam(req));
+      const document = await service.getById(userId, getDocumentIdParam(req));
 
       sendSuccess(res, 200, {
         data: { document },
       });
     },
 
-    rename(req: Request, res: Response): void {
+    async getSignedUrl(req: Request, res: Response): Promise<void> {
+      const userId = getAuthenticatedUserId(req);
+      const result = await service.getSignedUrl(userId, getDocumentIdParam(req));
+
+      sendSuccess(res, 200, {
+        data: result,
+      });
+    },
+
+    async rename(req: Request, res: Response): Promise<void> {
       const userId = getAuthenticatedUserId(req);
       const input = req.body as RenameDocumentInput;
-      const document = service.rename(userId, getDocumentIdParam(req), input.name);
+      const document = await service.rename(
+        userId,
+        getDocumentIdParam(req),
+        input.name,
+      );
 
       sendSuccess(res, 200, {
         message: "Document renamed successfully.",
@@ -83,9 +96,9 @@ export function createDocumentsController(
       });
     },
 
-    remove(req: Request, res: Response): void {
+    async remove(req: Request, res: Response): Promise<void> {
       const userId = getAuthenticatedUserId(req);
-      service.remove(userId, getDocumentIdParam(req));
+      await service.remove(userId, getDocumentIdParam(req));
 
       sendSuccess(res, 200, {
         message: "Document deleted successfully.",

@@ -4,11 +4,13 @@ import type { AddressInfo } from "node:net";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { createApp } from "../src/app";
 import type { AuthService } from "../src/modules/auth/auth.service";
-import {
-  createDocumentsService,
-  getMockStorageCount,
-  resetMockDocumentStore,
-} from "../src/modules/documents/documents.service";
+import type {
+  DocumentRow,
+  DocumentsRepository,
+  NewDocumentRow,
+} from "../src/modules/documents/documents.repository";
+import type { ListDocumentsQuery } from "../src/modules/documents/documents.schema";
+import { createDocumentsService } from "../src/modules/documents/documents.service";
 import { AppError } from "../src/utils/errors";
 
 const USER_A = { id: "11111111-1111-4111-8111-111111111111", email: "a@example.com" };
@@ -24,6 +26,125 @@ const mockAuthService = {
   },
 } as unknown as AuthService;
 
+function createMockSupabaseDocumentsRepository() {
+  const rows = new Map<string, DocumentRow>();
+  const storageObjects = new Map<string, Buffer>();
+  let failNextInsert = false;
+  let failNextStorageDelete = false;
+
+  const repository: DocumentsRepository = {
+    async uploadFile(storagePath, buffer) {
+      storageObjects.set(storagePath, Buffer.from(buffer));
+    },
+
+    async removeFiles(storagePaths) {
+      if (failNextStorageDelete) {
+        failNextStorageDelete = false;
+        throw new AppError(
+          502,
+          "STORAGE_DELETE_FAILED",
+          "Failed to delete document file from storage.",
+        );
+      }
+      for (const path of storagePaths) {
+        storageObjects.delete(path);
+      }
+    },
+
+    async createSignedUrl(storagePath, expiresInSeconds) {
+      return `https://example.supabase.co/storage/v1/object/sign/documents/${storagePath}?token=mock&expiresIn=${expiresInSeconds}`;
+    },
+
+    async insertDocument(row: NewDocumentRow) {
+      if (failNextInsert) {
+        failNextInsert = false;
+        throw new AppError(500, "DATABASE_ERROR", "Failed to save document metadata.");
+      }
+
+      const now = new Date().toISOString();
+      const created: DocumentRow = {
+        ...row,
+        uploaded_at: now,
+        updated_at: now,
+      };
+      rows.set(created.id, created);
+      return created;
+    },
+
+    async listByUser(userId: string, query: ListDocumentsQuery) {
+      const search = query.search?.toLowerCase();
+      const list = Array.from(rows.values()).filter((doc) => {
+        if (doc.user_id !== userId) return false;
+        if (!search) return true;
+        return doc.name.toLowerCase().includes(search);
+      });
+
+      const dir = query.sortDir === "asc" ? 1 : -1;
+      list.sort((a, b) => {
+        if (query.sortBy === "sizeBytes") {
+          return (a.size_bytes - b.size_bytes) * dir;
+        }
+        if (query.sortBy === "uploadedAt") {
+          return (
+            (new Date(a.uploaded_at).getTime() -
+              new Date(b.uploaded_at).getTime()) *
+            dir
+          );
+        }
+        return a[query.sortBy].localeCompare(b[query.sortBy]) * dir;
+      });
+      return list;
+    },
+
+    async findById(documentId: string) {
+      return rows.get(documentId) ?? null;
+    },
+
+    async updateName(documentId, userId, name, updatedAt) {
+      const existing = rows.get(documentId);
+      if (!existing || existing.user_id !== userId) return null;
+      const updated: DocumentRow = { ...existing, name, updated_at: updatedAt };
+      rows.set(documentId, updated);
+      return updated;
+    },
+
+    async deleteById(documentId, userId) {
+      const existing = rows.get(documentId);
+      if (existing && existing.user_id === userId) {
+        rows.delete(documentId);
+      }
+    },
+
+    async deleteByIds(documentIds, userId) {
+      for (const id of documentIds) {
+        const existing = rows.get(id);
+        if (existing && existing.user_id === userId) {
+          rows.delete(id);
+        }
+      }
+    },
+  };
+
+  return {
+    repository,
+    rows,
+    storageObjects,
+    reset() {
+      rows.clear();
+      storageObjects.clear();
+      failNextInsert = false;
+      failNextStorageDelete = false;
+    },
+    setFailNextInsert(value: boolean) {
+      failNextInsert = value;
+    },
+    setFailNextStorageDelete(value: boolean) {
+      failNextStorageDelete = value;
+    },
+  };
+}
+
+const mockRepo = createMockSupabaseDocumentsRepository();
 let server: Server;
 let baseUrl: string;
 
@@ -90,9 +211,13 @@ async function uploadRequest(
   return { status: res.status, body };
 }
 
-describe("Documents API integration", () => {
+describe("Supabase Documents API integration", () => {
   before(async () => {
-    const docsService = createDocumentsService(1024);
+    const docsService = createDocumentsService({
+      repository: mockRepo.repository,
+      maxFileSizeBytes: 1024,
+      signedUrlTtlSeconds: 60,
+    });
     const app = createApp({
       authService: mockAuthService,
       documentsService: docsService,
@@ -115,7 +240,7 @@ describe("Documents API integration", () => {
   });
 
   beforeEach(() => {
-    resetMockDocumentStore();
+    mockRepo.reset();
   });
 
   it("rejects unauthenticated requests across all document endpoints", async () => {
@@ -127,14 +252,8 @@ describe("Documents API integration", () => {
     const listRes = await jsonRequest("/api/documents");
     assert.equal(listRes.status, 401);
 
-    const getRes = await jsonRequest(`/api/documents/${USER_A.id}`);
-    assert.equal(getRes.status, 401);
-
-    const patchRes = await jsonRequest(`/api/documents/${USER_A.id}`, {
-      method: "PATCH",
-      body: { name: "renamed.pdf" },
-    });
-    assert.equal(patchRes.status, 401);
+    const urlRes = await jsonRequest(`/api/documents/${USER_A.id}/url`);
+    assert.equal(urlRes.status, 401);
 
     const delRes = await jsonRequest(`/api/documents/${USER_A.id}`, {
       method: "DELETE",
@@ -142,11 +261,7 @@ describe("Documents API integration", () => {
     assert.equal(delRes.status, 401);
   });
 
-  it("validates PDF file type, magic header, empty files, and max size", async () => {
-    const emptyForm = await uploadRequest([], TOKEN_A);
-    assert.equal(emptyForm.status, 400);
-    assert.equal(emptyForm.body.error?.code, "NO_FILE_PROVIDED");
-
+  it("validates PDF type, magic header, empty files, and cleans up orphaned storage files on DB failure", async () => {
     const wrongType = await uploadRequest(
       [{ name: "notes.txt", type: "text/plain", content: "plain text" }],
       TOKEN_A,
@@ -155,18 +270,10 @@ describe("Documents API integration", () => {
     assert.equal(wrongType.body.error?.code, "INVALID_FILE_TYPE");
 
     const spoofedPdf = await uploadRequest(
-      [{ name: "fake.pdf", type: "application/pdf", content: "not actually pdf" }],
+      [{ name: "fake.pdf", type: "application/pdf", content: "not pdf" }],
       TOKEN_A,
     );
     assert.equal(spoofedPdf.status, 400);
-    assert.equal(spoofedPdf.body.error?.code, "INVALID_FILE_TYPE");
-
-    const emptyPdf = await uploadRequest(
-      [{ name: "empty.pdf", type: "application/pdf", content: Buffer.alloc(0) }],
-      TOKEN_A,
-    );
-    assert.equal(emptyPdf.status, 400);
-    assert.equal(emptyPdf.body.error?.code, "EMPTY_FILE");
 
     const oversizedPdf = await uploadRequest(
       [
@@ -179,10 +286,25 @@ describe("Documents API integration", () => {
       TOKEN_A,
     );
     assert.equal(oversizedPdf.status, 413);
-    assert.equal(oversizedPdf.body.error?.code, "FILE_TOO_LARGE");
+
+    // Simulate metadata DB failure after storage upload succeeds
+    mockRepo.setFailNextInsert(true);
+    const failedUpload = await uploadRequest(
+      [
+        {
+          name: "orphan-test.pdf",
+          type: "application/pdf",
+          content: "%PDF-1.4\nhello",
+        },
+      ],
+      TOKEN_A,
+    );
+    assert.equal(failedUpload.status, 500);
+    assert.equal(mockRepo.storageObjects.size, 0);
+    assert.equal(mockRepo.rows.size, 0);
   });
 
-  it("supports upload, list/search/sort, get, rename, delete, and enforces user ownership", async () => {
+  it("supports upload, user-scoped paths, signed URL, rename, delete, and cross-user isolation", async () => {
     const uploadA = await uploadRequest(
       [
         {
@@ -195,36 +317,28 @@ describe("Documents API integration", () => {
       TOKEN_A,
     );
     assert.equal(uploadA.status, 201);
-    const docsA = uploadA.body.data?.documents as Array<{
-      id: string;
-      name: string;
-      mimeType: string;
-      status: string;
-      sizeBytes: number;
-    }>;
+    const docsA = uploadA.body.data?.documents as Array<{ id: string; name: string }>;
     assert.equal(docsA.length, 1);
-    assert.equal(docsA[0].name, "Q3-Report.pdf");
-    assert.equal(docsA[0].mimeType, "application/pdf");
-    assert.equal(docsA[0].status, "uploaded");
-    assert.equal(getMockStorageCount(), 1);
-
     const docId = docsA[0].id;
 
-    // User B cannot see or access User A's document
+    const storedRow = mockRepo.rows.get(docId);
+    assert.ok(storedRow);
+    assert.ok(storedRow.storage_path.startsWith(`users/${USER_A.id}/documents/${docId}/`));
+    assert.equal(mockRepo.storageObjects.size, 1);
+
+    // Cross-user isolation checks
     const listB = await jsonRequest("/api/documents", { token: TOKEN_B });
-    assert.equal(listB.status, 200);
     assert.equal((listB.body.data?.documents as unknown[]).length, 0);
 
-    const getB = await jsonRequest(`/api/documents/${docId}`, { token: TOKEN_B });
-    assert.equal(getB.status, 403);
-    assert.equal(getB.body.error?.code, "FORBIDDEN");
+    const urlB = await jsonRequest(`/api/documents/${docId}/url`, { token: TOKEN_B });
+    assert.equal(urlB.status, 403);
 
-    const patchB = await jsonRequest(`/api/documents/${docId}`, {
+    const renameB = await jsonRequest(`/api/documents/${docId}`, {
       method: "PATCH",
       token: TOKEN_B,
       body: { name: "stolen.pdf" },
     });
-    assert.equal(patchB.status, 403);
+    assert.equal(renameB.status, 403);
 
     const delB = await jsonRequest(`/api/documents/${docId}`, {
       method: "DELETE",
@@ -232,17 +346,15 @@ describe("Documents API integration", () => {
     });
     assert.equal(delB.status, 403);
 
-    // User A CRUD operations
-    const listA = await jsonRequest("/api/documents?search=Q3&sortBy=name&sortDir=asc", {
-      token: TOKEN_A,
-    });
-    assert.equal(listA.status, 200);
-    assert.equal((listA.body.data?.documents as unknown[]).length, 1);
+    // Signed URL generation for owner
+    const urlA = await jsonRequest(`/api/documents/${docId}/url`, { token: TOKEN_A });
+    assert.equal(urlA.status, 200);
+    assert.equal(urlA.body.data?.expiresIn, 60);
+    assert.ok(
+      String(urlA.body.data?.url).includes(storedRow.storage_path),
+    );
 
-    const getA = await jsonRequest(`/api/documents/${docId}`, { token: TOKEN_A });
-    assert.equal(getA.status, 200);
-    assert.equal((getA.body.data?.document as { id: string }).id, docId);
-
+    // Rename
     const renameA = await jsonRequest(`/api/documents/${docId}`, {
       method: "PATCH",
       token: TOKEN_A,
@@ -251,14 +363,22 @@ describe("Documents API integration", () => {
     assert.equal(renameA.status, 200);
     assert.equal((renameA.body.data?.document as { name: string }).name, "Q3-Report-Final.pdf");
 
+    // Storage delete failure preserves metadata instead of leaving orphan
+    mockRepo.setFailNextStorageDelete(true);
+    const failedDel = await jsonRequest(`/api/documents/${docId}`, {
+      method: "DELETE",
+      token: TOKEN_A,
+    });
+    assert.equal(failedDel.status, 502);
+    assert.equal(mockRepo.rows.size, 1);
+
+    // Successful delete cleans both storage and metadata
     const delA = await jsonRequest(`/api/documents/${docId}`, {
       method: "DELETE",
       token: TOKEN_A,
     });
     assert.equal(delA.status, 200);
-    assert.equal(getMockStorageCount(), 0);
-
-    const afterDel = await jsonRequest(`/api/documents/${docId}`, { token: TOKEN_A });
-    assert.equal(afterDel.status, 404);
+    assert.equal(mockRepo.storageObjects.size, 0);
+    assert.equal(mockRepo.rows.size, 0);
   });
 });

@@ -1,27 +1,16 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { env } from "../../config/env";
 import { AppError } from "../../utils/errors";
+import {
+  createSupabaseDocumentsRepository,
+  type DocumentProcessingStatus,
+  type DocumentRow,
+  type DocumentsRepository,
+} from "./documents.repository";
 import type { ListDocumentsQuery } from "./documents.schema";
 
-export type DocumentProcessingStatus =
-  | "uploaded"
-  | "processing"
-  | "processed"
-  | "failed"
-  | "replacing";
-
-export interface DocumentRecord {
-  id: string;
-  userId: string;
-  name: string;
-  mimeType: "application/pdf";
-  sizeBytes: number;
-  storageKey: string;
-  status: DocumentProcessingStatus;
-  version: number;
-  uploadedAt: string;
-  updatedAt: string;
-}
+export type { DocumentProcessingStatus };
 
 export interface PublicDocument {
   id: string;
@@ -32,6 +21,11 @@ export interface PublicDocument {
   version: number;
   uploadedAt: string;
   updatedAt: string;
+}
+
+export interface SignedDocumentUrlResult {
+  url: string;
+  expiresIn: number;
 }
 
 export interface UploadedFileInput {
@@ -46,11 +40,11 @@ export const MAX_UPLOAD_FILES = 10;
 
 const PDF_MAGIC_HEADER = "%PDF-";
 
-const documentsStore = new Map<string, DocumentRecord>();
-const mockFileStorage = new Map<string, Buffer>();
-
 function sanitizeFilename(rawName: string): string {
-  const base = path.basename(rawName).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "_").trim();
+  const base = path
+    .basename(rawName)
+    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, "_")
+    .trim();
   if (!base) return "document.pdf";
   return base.toLowerCase().endsWith(".pdf") ? base : `${base}.pdf`;
 }
@@ -91,26 +85,25 @@ function validatePdfFile(file: UploadedFileInput, maxSizeBytes: number): void {
   }
 }
 
-function toPublicDocument(record: DocumentRecord): PublicDocument {
+function toPublicDocument(row: DocumentRow): PublicDocument {
   return {
-    id: record.id,
-    name: record.name,
-    mimeType: record.mimeType,
-    sizeBytes: record.sizeBytes,
-    status: record.status,
-    version: record.version,
-    uploadedAt: record.uploadedAt,
-    updatedAt: record.updatedAt,
+    id: row.id,
+    name: row.name,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    status: row.status,
+    version: row.version,
+    uploadedAt: row.uploaded_at,
+    updatedAt: row.updated_at,
   };
 }
 
-function getOwnedRecordOrThrow(userId: string, documentId: string): DocumentRecord {
-  const record = documentsStore.get(documentId);
-  if (!record) {
+function assertOwnedRow(row: DocumentRow | null, userId: string): DocumentRow {
+  if (!row) {
     throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found.");
   }
 
-  if (record.userId !== userId) {
+  if (row.user_id !== userId) {
     throw new AppError(
       403,
       "FORBIDDEN",
@@ -118,12 +111,29 @@ function getOwnedRecordOrThrow(userId: string, documentId: string): DocumentReco
     );
   }
 
-  return record;
+  return row;
 }
 
-export function createDocumentsService(maxFileSizeBytes = MAX_PDF_SIZE_BYTES) {
+export interface CreateDocumentsServiceOptions {
+  repository?: DocumentsRepository;
+  maxFileSizeBytes?: number;
+  signedUrlTtlSeconds?: number;
+}
+
+export function createDocumentsService(
+  options: CreateDocumentsServiceOptions = {},
+) {
+  const repository =
+    options.repository ?? createSupabaseDocumentsRepository();
+  const maxFileSizeBytes = options.maxFileSizeBytes ?? MAX_PDF_SIZE_BYTES;
+  const signedUrlTtlSeconds =
+    options.signedUrlTtlSeconds ?? env.supabaseSignedUrlTtlSeconds;
+
   return {
-    upload(userId: string, files: UploadedFileInput[]): PublicDocument[] {
+    async upload(
+      userId: string,
+      files: UploadedFileInput[],
+    ): Promise<PublicDocument[]> {
       if (!files || files.length === 0) {
         throw new AppError(
           400,
@@ -136,91 +146,109 @@ export function createDocumentsService(maxFileSizeBytes = MAX_PDF_SIZE_BYTES) {
         validatePdfFile(file, maxFileSizeBytes);
       }
 
-      const now = new Date().toISOString();
+      const uploadedPaths: string[] = [];
+      const insertedIds: string[] = [];
       const created: PublicDocument[] = [];
 
-      for (const file of files) {
-        const id = randomUUID();
-        const storageKey = `users/${userId}/documents/${id}/${randomUUID()}.pdf`;
-        const record: DocumentRecord = {
-          id,
-          userId,
-          name: sanitizeFilename(file.originalname),
-          mimeType: "application/pdf",
-          sizeBytes: file.size,
-          storageKey,
-          status: "uploaded",
-          version: 1,
-          uploadedAt: now,
-          updatedAt: now,
-        };
+      try {
+        for (const file of files) {
+          const id = randomUUID();
+          const storagePath = `users/${userId}/documents/${id}/${randomUUID()}.pdf`;
 
-        mockFileStorage.set(storageKey, Buffer.from(file.buffer));
-        documentsStore.set(id, record);
-        created.push(toPublicDocument(record));
+          await repository.uploadFile(storagePath, file.buffer, "application/pdf");
+          uploadedPaths.push(storagePath);
+
+          const row = await repository.insertDocument({
+            id,
+            user_id: userId,
+            name: sanitizeFilename(file.originalname),
+            mime_type: "application/pdf",
+            size_bytes: file.size,
+            storage_path: storagePath,
+            status: "uploaded",
+            version: 1,
+          });
+          insertedIds.push(row.id);
+          created.push(toPublicDocument(row));
+        }
+
+        return created;
+      } catch (error) {
+        await Promise.allSettled([
+          repository.deleteByIds(insertedIds, userId),
+          repository.removeFiles(uploadedPaths, true),
+        ]);
+        throw error;
+      }
+    },
+
+    async list(
+      userId: string,
+      query: ListDocumentsQuery,
+    ): Promise<PublicDocument[]> {
+      const rows = await repository.listByUser(userId, query);
+      return rows.map(toPublicDocument);
+    },
+
+    async getById(userId: string, documentId: string): Promise<PublicDocument> {
+      const row = await repository.findById(documentId);
+      const owned = assertOwnedRow(row, userId);
+      return toPublicDocument(owned);
+    },
+
+    async getSignedUrl(
+      userId: string,
+      documentId: string,
+    ): Promise<SignedDocumentUrlResult> {
+      const row = await repository.findById(documentId);
+      const owned = assertOwnedRow(row, userId);
+
+      if (!owned.storage_path.startsWith(`users/${userId}/`)) {
+        throw new AppError(
+          403,
+          "FORBIDDEN",
+          "You do not have permission to access this document.",
+        );
       }
 
-      return created;
+      const url = await repository.createSignedUrl(
+        owned.storage_path,
+        signedUrlTtlSeconds,
+      );
+
+      return {
+        url,
+        expiresIn: signedUrlTtlSeconds,
+      };
     },
 
-    list(userId: string, query: ListDocumentsQuery): PublicDocument[] {
-      const search = query.search?.toLowerCase();
-      const userDocs = Array.from(documentsStore.values()).filter((doc) => {
-        if (doc.userId !== userId) return false;
-        if (!search) return true;
-        return (
-          doc.name.toLowerCase().includes(search) ||
-          doc.status.toLowerCase().includes(search)
-        );
-      });
+    async rename(
+      userId: string,
+      documentId: string,
+      nextName: string,
+    ): Promise<PublicDocument> {
+      const existing = await repository.findById(documentId);
+      assertOwnedRow(existing, userId);
 
-      const multiplier = query.sortDir === "asc" ? 1 : -1;
-      userDocs.sort((a, b) => {
-        if (query.sortBy === "sizeBytes") {
-          return (a.sizeBytes - b.sizeBytes) * multiplier;
-        }
-        if (query.sortBy === "uploadedAt") {
-          return (
-            (new Date(a.uploadedAt).getTime() -
-              new Date(b.uploadedAt).getTime()) *
-            multiplier
-          );
-        }
-        return a[query.sortBy].localeCompare(b[query.sortBy]) * multiplier;
-      });
+      const updated = await repository.updateName(
+        documentId,
+        userId,
+        sanitizeFilename(nextName),
+        new Date().toISOString(),
+      );
 
-      return userDocs.map(toPublicDocument);
+      return toPublicDocument(assertOwnedRow(updated, userId));
     },
 
-    getById(userId: string, documentId: string): PublicDocument {
-      const record = getOwnedRecordOrThrow(userId, documentId);
-      return toPublicDocument(record);
-    },
+    async remove(userId: string, documentId: string): Promise<void> {
+      const existing = await repository.findById(documentId);
+      const owned = assertOwnedRow(existing, userId);
 
-    rename(userId: string, documentId: string, nextName: string): PublicDocument {
-      const record = getOwnedRecordOrThrow(userId, documentId);
-      record.name = sanitizeFilename(nextName);
-      record.updatedAt = new Date().toISOString();
-      documentsStore.set(record.id, record);
-      return toPublicDocument(record);
-    },
-
-    remove(userId: string, documentId: string): void {
-      const record = getOwnedRecordOrThrow(userId, documentId);
-      mockFileStorage.delete(record.storageKey);
-      documentsStore.delete(record.id);
+      await repository.removeFiles([owned.storage_path], false);
+      await repository.deleteById(owned.id, userId);
     },
   };
 }
 
 export type DocumentsService = ReturnType<typeof createDocumentsService>;
 export const documentsService = createDocumentsService();
-
-export function resetMockDocumentStore(): void {
-  documentsStore.clear();
-  mockFileStorage.clear();
-}
-
-export function getMockStorageCount(): number {
-  return mockFileStorage.size;
-}

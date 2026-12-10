@@ -54,6 +54,12 @@ export function createDocumentsRouter(options?: {
 
   router.get("/:id", validateParams(documentIdParamSchema), controller.getById);
 
+  router.get(
+    "/:id/url",
+    validateParams(documentIdParamSchema),
+    controller.getSignedUrl,
+  );
+
   router.patch(
     "/:id",
     validateParams(documentIdParamSchema),
